@@ -2,7 +2,14 @@
 
 <img align="right" src="./.github/assets/opencode-mistral.svg" height="100px" alt="mistral opencode logo">
 
+> [!WARNING]
+> Using this plugin may carry some risk. Mistral can suspend or terminate an account for impersonated usage outside their own harness, though it is not yet known whether they will.
+>
+> [Terms of service](https://legal.mistral.ai/terms/)
+
 An [OpenCode](https://opencode.ai) plugin for Mistral that sends the same requests as the [Vibe](https://github.com/mistralai/mistral-vibe) CLI, headers included. This bypasses Mistral's [update](https://www.reddit.com/r/MistralAI/comments/1y3nr3a/vibe_update_vibe_allowance_changes) that counts third-party coding tools as API usage, since the traffic looks like Vibe's own.
+
+There is a version for pi too: [pi-vibe](https://github.com/Kyiro/pi-vibe).
 
 ## Install
 
