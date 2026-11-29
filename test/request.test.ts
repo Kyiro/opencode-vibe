@@ -115,6 +115,26 @@ test("an assistant tool call carries null content, prefix, index, and string arg
 	assert.equal(message[1]!.name, "bash");
 });
 
+test("a replayed reasoning field is dropped, because Vibe's requests carry none", () => {
+	const assistant = shaped<{ messages: Array<Record<string, unknown>> }>({
+		messages: [
+			{
+				role: "assistant",
+				content: "ok",
+				reasoning: "hmm",
+				reasoning_content: "hmm",
+				reasoning_text: "hmm",
+				reasoning_details: [{ type: "reasoning.text", text: "hmm" }],
+				reasoning_opaque: "opaque",
+			},
+		],
+	}).messages[0]!;
+	for (const key of ["reasoning", "reasoning_content", "reasoning_text", "reasoning_details", "reasoning_opaque"]) {
+		assert.equal(key in assistant, false, `${key} should have been dropped`);
+	}
+	assert.equal(assistant.content, "ok");
+});
+
 test("only the newest images survive; the older ones become Vibe's note", () => {
 	const image = (name: string) => ({ type: "image_url", image_url: name });
 	const images = Array.from({ length: MAX_REQUEST_IMAGES + 3 }, (_, index) => image(`img-${index}`));

@@ -28,7 +28,7 @@
 		".github/assets"
 	],
 	"scripts": {
-		"test": "node --test test/request.test.ts test/sign-in.test.ts test/auth.test.ts test/provider.test.ts",
+		"test": "node --test test/request.test.ts test/response.test.ts test/sign-in.test.ts test/auth.test.ts test/provider.test.ts",
 		"test:differential": "node test/differential/run.mjs",
 		"test:differential:tool": "node test/differential/run.mjs --scenario=tool",
 		"typecheck": "tsc --noEmit",

@@ -4,13 +4,16 @@
  * `model.request` is where OpenCode's request metadata and headers are still
  * mutable. `http.request` is the native exchange just before it goes out, which
  * is the only place the JSON body can be rebuilt without depending on how a
- * provider package serializes its own options.
+ * provider package serializes its own options. `http.response` is the mirror
+ * image: Mistral's typed content parts are not what the OpenAI Chat runtime
+ * parses, so the stream is rewritten on the way back (see `response.ts`).
  */
 
 import type { Context } from "@opencode/plugin/promise/plugin";
 import type { SessionHttpRequest } from "@opencode/plugin/promise/session";
 import { configuredMaxTokens, PROVIDER_ID, userAgent, vibeVersion } from "./config.ts";
 import { vibePayload, type VibeRequestContext } from "./request.ts";
+import { normalizeVibeResponse } from "./response.ts";
 import type { VibeRuntime } from "./runtime.ts";
 
 /** Register the hooks for this provider. */
@@ -36,19 +39,31 @@ export async function attachVibeRequests(ctx: Context, runtime: VibeRuntime): Pr
 		},
 		{ providerID: PROVIDER_ID },
 	);
+	await ctx.session.hook(
+		"http.response",
+		(event) => {
+			if (event.model.providerID !== PROVIDER_ID) return;
+			if (!isChatCompletions(event.request.url)) return;
+			normalizeVibeResponse(event);
+		},
+		{ providerID: PROVIDER_ID },
+	);
+}
+
+/** Whether a request is a chat completion, the only exchange with an SSE reply. */
+function isChatCompletions(rawURL: string): boolean {
+	try {
+		return new URL(rawURL).pathname.endsWith("/chat/completions");
+	} catch {
+		return false;
+	}
 }
 
 /** Rewrite one outgoing chat-completions request into Vibe's wire format. */
 export async function shapeHttpRequest(event: SessionHttpRequest, runtime: VibeRuntime): Promise<void> {
-	let url: URL;
-	try {
-		url = new URL(event.request.url);
-	} catch {
-		return;
-	}
 	// Image, embedding, and model-list requests are not part of the Vibe chat
 	// wire format and are left alone.
-	if (!url.pathname.endsWith("/chat/completions")) return;
+	if (!isChatCompletions(event.request.url)) return;
 
 	const body = await event.request.clone().text();
 	let payload: unknown;

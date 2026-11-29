@@ -25,6 +25,12 @@ export const MAX_REQUEST_IMAGES = 8;
 /** The note Vibe puts where it dropped an image (`_DROPPED_IMAGE_TEXT`). */
 export const DROPPED_IMAGE_TEXT = `[Image removed: only the ${MAX_REQUEST_IMAGES} most recent images are sent]`;
 
+/**
+ * Reasoning fields OpenCode replays on an assistant turn. Mistral defines none
+ * of them and refuses a request that carries one.
+ */
+const REPLAYED_REASONING_FIELDS = ["reasoning_content", "reasoning", "reasoning_text", "reasoning_details", "reasoning_opaque"];
+
 /** What a shaped request needs to know about the turn it belongs to. */
 export interface VibeRequestContext {
 	/** The session the request belongs to; Vibe's `x-affinity` and `session_id`. */
@@ -179,14 +185,11 @@ function shapeMessage(message: unknown, toolNames: Map<string, string>): unknown
 
 	if (Array.isArray(shaped.content)) shaped.content = shapeContent(shaped.content);
 
-	// OpenCode's replay carries empty reasoning fields on every assistant turn;
-	// Vibe omits a field it has no reasoning for.
-	for (const key of ["reasoning_content", "reasoning", "reasoning_text", "reasoning_details", "reasoning_opaque"]) {
-		const value = shaped[key];
-		if (value === "" || value === null || value === undefined || (Array.isArray(value) && value.length === 0) || (isRecord(value) && Object.keys(value).length === 0)) {
-			delete shaped[key];
-		}
-	}
+	// Mistral's input schema has no reasoning fields and rejects one with 422
+	// `extra_forbidden`, and Vibe never replays thinking, so the fields are
+	// dropped. The thinking a response carried stays in the transcript, not on
+	// the wire.
+	for (const key of REPLAYED_REASONING_FIELDS) delete shaped[key];
 
 	// Vibe's `_content(message.content) or None`: an assistant message that only
 	// calls tools carries `content: null`, not an empty string and not nothing.
