@@ -107,6 +107,28 @@ test("cancellation stops the wait", async () => {
 	);
 });
 
+test("an abandoned sign-in does not leave an unhandled rejection", async () => {
+	const server = await consoleFor({ polls: [{ status: "expired" }] });
+	let seen: unknown;
+	const onRejection = (reason: unknown) => {
+		seen = reason;
+	};
+	process.once("unhandledRejection", onRejection);
+	const started = await beginConsoleSignIn({
+		consoleBase: server.base,
+		consoleApiBase: `${server.base}/api`,
+		userAgent: USER_AGENT,
+		openBrowser: () => {},
+		sleep: instantSleep,
+	});
+	// Ask for the URL and walk away, as closing the dialog does, then let the
+	// poll fail. The failure must stay with the promise, not reach the process.
+	await assert.rejects(started.completion, /expired/u);
+	await new Promise((resolve) => setImmediate(resolve));
+	process.off("unhandledRejection", onRejection);
+	assert.equal(seen, undefined);
+});
+
 test("a poll URL outside the console is refused rather than followed", async () => {
 	const start = new Response(
 		JSON.stringify({

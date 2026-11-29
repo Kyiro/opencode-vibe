@@ -109,6 +109,12 @@ export async function beginConsoleSignIn(options: ConsoleSignInOptions): Promise
 		return { apiKey };
 	})();
 
+	// The caller may close the sign-in dialog without ever awaiting `completion`,
+	// and then a deadline or a `410` rejects a promise nobody handles, which takes
+	// the whole server process down. Handling it here keeps the rejection for the
+	// real consumer while making an abandoned attempt harmless.
+	completion.catch(() => {});
+
 	return { url: start.signInUrl, instructions, expiresAt: start.expiresAt, completion };
 }
 

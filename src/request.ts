@@ -12,7 +12,7 @@
  */
 
 import { readFileSync } from "node:fs";
-import { release as osRelease } from "node:os";
+import { machine as osMachine, release as osRelease } from "node:os";
 import { DEFAULT_TEMPERATURE } from "./config.ts";
 
 /**
@@ -138,6 +138,11 @@ export function vibePayload(payload: unknown, context: VibeRequestContext, versi
 	if (tools.length > 0) {
 		shaped.tools = tools;
 		shaped.parallel_tool_calls = true;
+		// Vibe never forces a tool, because its agent loop asks in prose. OpenCode
+		// does, for structured output and for an agent that must call one tool, so
+		// the field travels when it is present: without it the model answers in
+		// text and OpenCode fails with "did not call the forced tool".
+		if (payload.tool_choice !== undefined) shaped.tool_choice = payload.tool_choice;
 	}
 	if (payload.reasoning_effort !== undefined) shaped.reasoning_effort = payload.reasoning_effort;
 	if (payload.top_p !== undefined) shaped.top_p = payload.top_p;
@@ -239,12 +244,31 @@ function shapeContent(content: unknown[]): unknown {
 
 /** One content block in Vibe's shape. */
 function shapeChunk(chunk: unknown): unknown {
-	if (!isRecord(chunk) || chunk.type !== "image_url") return chunk;
+	if (!isRecord(chunk)) return chunk;
+	if (chunk.type === "file") return shapeDocument(chunk);
+	if (chunk.type !== "image_url") return chunk;
 	const url = chunk.image_url;
 	// Vibe sends the object form, which is also what the OpenAI-compatible
 	// schema specifies; some provider packages use the bare string.
 	if (typeof url === "string") return { ...chunk, image_url: { url } };
 	return chunk;
+}
+
+/**
+ * An OpenAI-compatible `file` block as the `document_url` chunk Mistral accepts.
+ *
+ * OpenCode lowers a PDF attachment to `{"type":"file","file":{"file_data":…}}`,
+ * which Mistral refuses with 422: its `FileChunk` carries a `file_id` from the
+ * files API instead, and only `DocumentURLChunk` takes inline bytes. Vibe's own
+ * client never sends a document, so this is the one block with no capture to
+ * copy; the chunk is built from Mistral's schema.
+ */
+function shapeDocument(chunk: Record<string, unknown>): unknown {
+	const file = chunk.file;
+	if (!isRecord(file) || typeof file.file_data !== "string") return chunk;
+	const document: Record<string, unknown> = { type: "document_url", document_url: file.file_data };
+	if (typeof file.filename === "string") document.document_name = file.filename;
+	return document;
 }
 
 function isTextBlock(block: unknown): boolean {
@@ -279,10 +303,20 @@ export function platformId(platform: string = process.platform): string {
 	return PLATFORM_IDS[platform] ?? platform;
 }
 
-/** Vibe's `platform.machine().lower()`, spelled the way Python spells it. */
-export function machineArch(arch: string = process.arch): string {
-	return MACHINE_ARCHES[arch] ?? arch;
+/**
+ * Vibe's `platform.machine().lower()`, spelled the way Python spells it.
+ *
+ * `os.machine()` reports what Python does (`aarch64` on an arm64 Linux box,
+ * where Node's `process.arch` says `arm64`), so it is what a real request uses.
+ * An explicit `arch` is honoured for a caller that needs to state one.
+ */
+export function machineArch(arch?: string): string {
+	if (arch !== undefined) return MACHINE_ARCHES[arch] ?? arch;
+	const machine = osMachine();
+	if (machine) return machine.toLowerCase();
+	return MACHINE_ARCHES[process.arch] ?? process.arch;
 }
+
 
 /**
  * Vibe's `get_platform_version()`: the distribution's `VERSION_ID` on Linux,

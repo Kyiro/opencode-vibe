@@ -73,6 +73,10 @@ export function createRuntime(options: { launch?: LaunchIdentity } = {}): VibeRu
 		launch,
 		notePrompt(sessionId) {
 			primaryIterations.set(sessionId, 0);
+			// A prompt starts a new turn, so a body the previous turn announced but
+			// never sent (an interrupted step, a request that failed before its HTTP
+			// call) must not be handed to this turn's first request.
+			pending.delete(sessionId);
 		},
 		noteModelRequest(sessionId, kind) {
 			const attribution = attributionFor(sessionId, kind);
@@ -84,9 +88,11 @@ export function createRuntime(options: { launch?: LaunchIdentity } = {}): VibeRu
 			return attribution;
 		},
 		takeRequest(sessionId, kind) {
-			const queue = pending.get(sessionId)?.get(kind);
+			const byKind = pending.get(sessionId);
+			const queue = byKind?.get(kind);
 			const attribution = queue?.shift() ?? attributionFor(sessionId, kind);
-			if (queue?.length === 0) pending.get(sessionId)?.delete(kind);
+			if (queue?.length === 0) byKind?.delete(kind);
+			if (byKind?.size === 0) pending.delete(sessionId);
 			return attribution;
 		},
 	};

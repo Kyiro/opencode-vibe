@@ -6,6 +6,7 @@
  */
 
 import assert from "node:assert/strict";
+import { machine as osMachine } from "node:os";
 import { test } from "node:test";
 import {
 	DROPPED_IMAGE_TEXT,
@@ -61,12 +62,25 @@ test("only Vibe's body fields survive, and max_tokens is dropped unless pinned",
 		promptCacheKey: SESSION,
 		prompt_cache_key: SESSION,
 		stream_options: { include_usage: true },
-		tool_choice: "auto",
 	});
-	for (const key of ["maxTokens", "max_tokens", "max_completion_tokens", "promptCacheKey", "prompt_cache_key", "stream_options", "tool_choice"]) {
+	for (const key of ["maxTokens", "max_tokens", "max_completion_tokens", "promptCacheKey", "prompt_cache_key", "stream_options"]) {
 		assert.equal(key in dropped, false, `${key} should have been dropped`);
 	}
 	assert.equal(shaped({ maxTokens: 1024 }, { maxTokens: 4096 }).max_tokens, 4096);
+});
+
+test("a forced tool choice reaches Mistral, because OpenCode depends on it", () => {
+	const tools = [{ type: "function", function: { name: "read", parameters: {} } }];
+	assert.equal(
+		shaped<{ tool_choice: unknown }>({ tools, tool_choice: "required" }).tool_choice,
+		"required",
+	);
+	assert.deepEqual(
+		shaped<{ tool_choice: unknown }>({ tools, tool_choice: { type: "function", function: { name: "read" } } }).tool_choice,
+		{ type: "function", function: { name: "read" } },
+	);
+	// A tool choice without tools is not a body Mistral accepts, and Vibe has none.
+	assert.equal("tool_choice" in shaped({ tool_choice: "required" }), false);
 });
 
 test("tools get parallel_tool_calls, and strict is never sent", () => {
@@ -151,9 +165,33 @@ test("only the newest images survive; the older ones become Vibe's note", () => 
 	);
 });
 
+test("a PDF attachment becomes the document chunk Mistral accepts", () => {
+	const blocks = messageContent({
+		role: "user",
+		content: [
+			{ type: "text", text: "summarise" },
+			{ type: "file", file: { filename: "report.pdf", file_data: "data:application/pdf;base64,JVBERi0=" } },
+		],
+	}) as Array<Record<string, unknown>>;
+	assert.deepEqual(blocks[1], {
+		type: "document_url",
+		document_url: "data:application/pdf;base64,JVBERi0=",
+		document_name: "report.pdf",
+	});
+	// A block without inline bytes is left alone rather than sent as a broken chunk.
+	const unknown = messageContent({
+		role: "user",
+		content: [{ type: "text", text: "x" }, { type: "file", file: { file_id: "file-1" } }],
+	}) as Array<Record<string, unknown>>;
+	assert.deepEqual(unknown[1], { type: "file", file: { file_id: "file-1" } });
+});
+
 test("platform identity matches what Vibe reports", () => {
 	assert.equal(platformId("win32"), "windows");
 	assert.equal(machineArch("x64"), "x86_64");
+	// Python's `platform.machine()` names an arm64 Linux box `aarch64`, which is
+	// what Vibe sends, so the probe wins over Node's `arm64`.
+	assert.equal(machineArch(), osMachine().toLowerCase());
 });
 
 test("terminal detection follows Vibe's TERM_PROGRAM, marker, and JetBrains rules", () => {
@@ -189,4 +227,17 @@ test("the first primary request is the main call and each follow-up is secondary
 
 	runtime.notePrompt("session-1");
 	assert.deepEqual(runtime.noteModelRequest("session-1", "primary"), { callType: "main_call", iteration: 0 });
+});
+
+test("a new prompt drops a body the interrupted turn announced but never sent", () => {
+	const runtime = createRuntime({ launch });
+	runtime.notePrompt("session-1");
+	runtime.noteModelRequest("session-1", "primary");
+	runtime.takeRequest("session-1", "primary");
+	// The step is interrupted after its body was built, so the queue keeps an entry.
+	runtime.noteModelRequest("session-1", "primary");
+	runtime.notePrompt("session-1");
+	assert.deepEqual(runtime.noteModelRequest("session-1", "primary"), { callType: "main_call", iteration: 0 });
+	assert.deepEqual(runtime.takeRequest("session-1", "primary"), { callType: "main_call", iteration: 0 });
+	assert.deepEqual(runtime.takeRequest("session-1", "primary"), { callType: "secondary_call", iteration: 1 });
 });

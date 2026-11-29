@@ -85,12 +85,17 @@ export function vibeOAuthRegistration(integrationID: string = PROVIDER_ID): {
 				userAgent: userAgent(),
 				signal: AbortSignal.timeout(15 * 60 * 1_000),
 			});
+			const callback = started.completion.then(({ apiKey }) => consoleCredential(apiKey));
+			// A dialog closed before approval orphans this promise, and an unhandled
+			// rejection there ends the server process. The catch marks it handled; a
+			// caller that does await it still receives the failure.
+			callback.catch(() => {});
 			return {
 				url: started.url,
 				instructions: started.instructions,
 				expiresAt: started.expiresAt,
 				mode: "auto",
-				callback: started.completion.then(({ apiKey }) => consoleCredential(apiKey)),
+				callback,
 			};
 		},
 		async refresh(credential) {
