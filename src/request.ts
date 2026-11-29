@@ -12,7 +12,7 @@
  */
 
 import { readFileSync } from "node:fs";
-import { machine as osMachine, release as osRelease } from "node:os";
+import { release as osRelease } from "node:os";
 import { DEFAULT_TEMPERATURE } from "./config.ts";
 
 /**
@@ -306,15 +306,14 @@ export function platformId(platform: string = process.platform): string {
 /**
  * Vibe's `platform.machine().lower()`, spelled the way Python spells it.
  *
- * `os.machine()` reports what Python does (`aarch64` on an arm64 Linux box,
- * where Node's `process.arch` says `arm64`), so it is what a real request uses.
- * An explicit `arch` is honoured for a caller that needs to state one.
+ * Python reports `aarch64` for arm64 on Linux and `arm64` on macOS, while Node
+ * and Bun both say `arm64` everywhere — Bun's `os.machine()` says `arm64` too,
+ * so it cannot be trusted here. The platform decides, which is what Python
+ * reports.
  */
-export function machineArch(arch?: string): string {
-	if (arch !== undefined) return MACHINE_ARCHES[arch] ?? arch;
-	const machine = osMachine();
-	if (machine) return machine.toLowerCase();
-	return MACHINE_ARCHES[process.arch] ?? process.arch;
+export function machineArch(arch: string = process.arch): string {
+	const table = process.platform === "linux" ? LINUX_MACHINE_ARCHES : MACHINE_ARCHES;
+	return table[arch] ?? arch;
 }
 
 
@@ -363,6 +362,12 @@ const MACHINE_ARCHES: Record<string, string> = {
 	ia32: "i686",
 	arm: "armv7l",
 	arm64: "arm64",
+};
+
+// Linux's `uname -m` calls 64-bit ARM `aarch64`, and that is what Vibe sends.
+const LINUX_MACHINE_ARCHES: Record<string, string> = {
+	...MACHINE_ARCHES,
+	arm64: "aarch64",
 };
 
 const TERM_PROGRAMS: Record<string, string> = {

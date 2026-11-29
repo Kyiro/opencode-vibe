@@ -6,7 +6,6 @@
  */
 
 import assert from "node:assert/strict";
-import { machine as osMachine } from "node:os";
 import { test } from "node:test";
 import {
 	DROPPED_IMAGE_TEXT,
@@ -189,9 +188,10 @@ test("a PDF attachment becomes the document chunk Mistral accepts", () => {
 test("platform identity matches what Vibe reports", () => {
 	assert.equal(platformId("win32"), "windows");
 	assert.equal(machineArch("x64"), "x86_64");
-	// Python's `platform.machine()` names an arm64 Linux box `aarch64`, which is
-	// what Vibe sends, so the probe wins over Node's `arm64`.
-	assert.equal(machineArch(), osMachine().toLowerCase());
+	// Python's `platform.machine()` names 64-bit ARM `aarch64` on Linux and
+	// `arm64` on macOS, so the platform decides.
+	const arm64 = process.platform === "linux" ? "aarch64" : "arm64";
+	assert.equal(machineArch("arm64"), arm64);
 });
 
 test("terminal detection follows Vibe's TERM_PROGRAM, marker, and JetBrains rules", () => {
