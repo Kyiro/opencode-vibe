@@ -1,6 +1,6 @@
 {
 	"name": "opencode-vibe",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"type": "module",
 	"description": "Mistral Vibe provider for OpenCode that sends the same requests as the Vibe CLI",
 	"license": "MIT",
