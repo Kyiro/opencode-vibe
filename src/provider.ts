@@ -1,6 +1,6 @@
 /**
- * The `mistral-vibe` provider: OpenCode's Mistral catalog, requested through the
- * OpenAI-compatible runtime and re-stamped with this provider's identity.
+ * The `mistral-vibe` provider: OpenCode's Mistral catalog and native chat
+ * runtime, re-stamped with this provider's identity.
  *
  * OpenCode's provider model is a source definition plus a runtime package. The
  * Mistral source already carries the metadata that would be tedious and
@@ -17,6 +17,7 @@ export const SOURCE_PROVIDER_ID = "mistral";
 
 /** The model OpenCode offers when its Mistral catalog is not available. */
 const FALLBACK_MODEL_ID = "mistral-large-latest";
+const LEGACY_PACKAGE = "@opencode/ai/providers/openai-compatible";
 
 /** The pieces of OpenCode's provider editor this plugin uses. */
 export interface ProviderEditorLike {
@@ -72,7 +73,7 @@ function mergeProviderInfo(
 	if (!existing.canonical) delete info.canonical;
 	info.name = typeof existing.name === "string" && existing.name ? existing.name : PROVIDER_NAME;
 	info.activation = existing.activation ?? "auto";
-	info.package = existing.package ?? PROVIDER_PACKAGE;
+	info.package = existing.package === LEGACY_PACKAGE ? PROVIDER_PACKAGE : existing.package ?? PROVIDER_PACKAGE;
 	info.integrationID = existing.integrationID ?? PROVIDER_ID;
 
 	const baseURL = apiBase();
@@ -130,6 +131,7 @@ function mergeModels(
 			merged.id = Model.ID.make(id);
 			merged.modelID = Model.ID.make(typeof clone.modelID === "string" ? clone.modelID : id);
 			merged.providerID = providerID;
+			if (merged.package === LEGACY_PACKAGE) delete merged.package;
 			byId.set(id, merged);
 		}
 	}

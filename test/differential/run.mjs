@@ -4,13 +4,13 @@
  *
  * Both CLIs are pointed at the proxy through their own configuration, given the
  * same API key and the same prompt, and answered from a canned stream. The test
- * compares the first chat-completions request each one sends for the agent turn
- * (the second one in the tool scenario, after the tool result), using the
- * protocol-level comparison in `shape.mjs`.
+ * compares all chat-completions requests each one sends for the agent turn,
+ * including after a tool call, using the protocol-level comparison in `shape.mjs`.
  *
  * Usage:
  *   node test/differential/run.mjs             # both CLIs, compare, exit code
  *   node test/differential/run.mjs --only=vibe # capture one side and stop
+ *   npm run test:stream                        # OpenCode retry and native SSE
  *   VIBE_BIN=/path/to/vibe node test/differential/run.mjs
  *   OPENCODE_BIN=/path/to/opencode node test/differential/run.mjs
  *
@@ -18,7 +18,8 @@
  */
 
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import assert from "node:assert/strict";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,9 +36,9 @@ const captureDir = resolve(here, ".capture");
  * number of steps.
  */
 function probePrompt(chosen) {
-	return chosen === "tool"
-		? "Run the shell command echo vibe-differential, then report the output."
-		: "Reply with the single word ok.";
+	return chosen === "text"
+		? "Reply with the single word ok."
+		: "Run the shell command echo vibe-differential, then report the output.";
 }
 
 /**
@@ -50,7 +51,7 @@ const MODEL = "deepseek-v4-1-flash-1017";
 const API_KEY = "differential-test-key";
 const TIMEOUT_MS = 180_000;
 
-const only = process.argv.find((argument) => argument.startsWith("--only="))?.split("=")[1];
+const captureOnly = process.argv.find((argument) => argument.startsWith("--only="))?.split("=")[1];
 
 /**
  * `text` is one plain turn: headers, endpoint, and the top-level body fields.
@@ -58,8 +59,9 @@ const only = process.argv.find((argument) => argument.startsWith("--only="))?.sp
  * call and a tool result, which is where the two wire formats differ most.
  */
 const scenario = process.argv.find((argument) => argument.startsWith("--scenario="))?.split("=")[1] ?? "text";
-/** In a tool scenario the request to compare is the one after the tool ran. */
-const requestIndex = scenario === "tool" ? 1 : 0;
+const retried = scenario === "object-tool";
+const only = retried ? "opencode" : captureOnly;
+const expectedRequests = scenario === "text" ? 1 : retried ? 3 : 2;
 
 const proxy = await startCaptureProxy({ scenario });
 const workdir = mkdtempSync(join(tmpdir(), "vibe-differential-"));
@@ -78,41 +80,65 @@ try {
 	}
 } finally {
 	await proxy.close();
+	// Vibe's bundled plugin cache sets its package directories read-only.
+	for (const entry of readdirSync(workdir, { recursive: true, withFileTypes: true })) {
+		if (!entry.isDirectory()) continue;
+		const path = join(entry.parentPath, entry.name);
+		const mode = statSync(path).mode;
+		if ((mode & 0o200) === 0) chmodSync(path, mode | 0o200);
+	}
+	rmSync(workdir, { recursive: true, force: true });
+}
+
+try {
+	for (const [name, run] of Object.entries(runs)) {
+		assert.equal(run.code, 0, `${name} did not complete: ${run.stderr || run.stdout}`);
+		assert.equal(run.chatRequests.length, expectedRequests, `${name} sent an unexpected number of requests`);
+		if (name === "opencode") assert.match(run.stdout, /"type":"text".*"text":"ok"/u, "OpenCode did not finish the turn");
+		if (expectedRequests === 1) continue;
+		const requests = run.chatRequests.map(({ body }) => JSON.parse(body));
+		const first = requests[0];
+		const second = requests.at(-1);
+		assert.equal(first.metadata.call_type, "main_call");
+		assert.equal(second.metadata.call_type, "secondary_call");
+		assert.ok(first.metadata.message_id, `${name} did not report the user message ID`);
+		assert.equal(second.metadata.message_id, first.metadata.message_id, `${name} changed the user message ID during tool use`);
+		if (retried) assert.deepEqual(requests[1], first, "Retry changed the model request");
+		const assistant = second.messages.find((message) => message.role === "assistant");
+		const tool = second.messages.find((message) => message.role === "tool");
+		assert.deepEqual(assistant?.content, [{ type: "thinking", thinking: [{ type: "text", text: "Run the requested command." }] }]);
+		assert.match(tool?.tool_call_id ?? "", /^[A-Za-z0-9]{9}$/u);
+		assert.equal(assistant?.tool_calls?.[0]?.id, tool.tool_call_id);
+		const output = name === "vibe" ? JSON.parse(tool.content).stdout : tool.content;
+		assert.equal(output, "vibe-differential\n", `${name} did not replay the shell result`);
+	}
+} catch (error) {
+	dumpCaptures(proxy);
+	throw error;
 }
 
 if (only) {
-	dumpCaptures(proxy);
+	if (captureOnly) dumpCaptures(proxy);
 	process.exit(0);
 }
 
-const vibe = describeRequest("vibe");
-const opencode = describeRequest("opencode");
-const differences = diff(vibe, opencode);
+const vibe = runs.vibe.chatRequests.map(describeCapture);
+const opencode = runs.opencode.chatRequests.map(describeCapture);
+const differences = vibe.flatMap((request, index) =>
+	diff(request, opencode[index]).map((difference) => `request ${index + 1}: ${difference}`));
+const excluded = vibe.map((request, index) => transportHeaders(request, opencode[index])).join("; ");
 
 if (differences.length === 0) {
-	console.log(`\nthe two requests are identical: same ${vibe.method} ${vibe.path}, same headers, same body shape,`);
-	console.log("same values wherever the two CLIs do not carry different content.");
-	console.log(`transport headers excluded: ${transportHeaders(vibe, opencode)}`);
+	console.log("\nAll requests match on endpoint, compared headers, body shape, and shared values.");
+	console.log(`Transport headers excluded: ${excluded}`);
 	process.exit(0);
 }
 
 console.log(`\n${differences.length} difference(s):`);
 for (const line of differences) console.log(`  ${line}`);
-console.log(`\ntransport headers excluded: ${transportHeaders(vibe, opencode)}`);
+console.log(`\nTransport headers excluded: ${excluded}`);
 dumpCaptures(proxy);
 process.exit(1);
-
-function describeRequest(name) {
-	const requests = runs[name]?.chatRequests ?? [];
-	const request = requests[requestIndex];
-	if (!request) {
-		dumpCaptures(proxy);
-		throw new Error(
-			`${name} sent ${requests.length} primary chat request(s), expected at least ${requestIndex + 1}; see test/differential/.capture`,
-		);
-	}
-	return describeCapture(request);
-}
 
 /** Vibe, with an isolated home whose only provider points at the proxy. */
 async function runVibe(baseUrl, cwd) {
@@ -124,8 +150,8 @@ async function runVibe(baseUrl, cwd) {
 	writeFileSync(join(home, "config.toml"), vibeConfig(baseUrl));
 	const { code, stdout, stderr } = await execute(
 		process.env.VIBE_BIN ?? "vibe",
-		["-p", probePrompt(scenario), "--output", "text", "--max-turns", "4", ...(scenario === "tool" ? ["--auto-approve"] : [])],
-		{ cwd: join(cwd, "work-vibe"), env: { VIBE_HOME: home, MISTRAL_API_KEY: API_KEY } },
+		["-p", probePrompt(scenario), "--output", "text", "--max-turns", "4", ...(scenario === "text" ? [] : ["--auto-approve"])],
+		{ cwd: join(cwd, "work-vibe"), env: { ...isolatedHome(home), VIBE_HOME: home, MISTRAL_API_KEY: API_KEY } },
 	);
 	return { code, stdout, stderr, chatRequests: primaryRequests(proxy.since(mark)) };
 }
@@ -137,15 +163,12 @@ async function runVibe(baseUrl, cwd) {
 async function runOpenCode(baseUrl, cwd) {
 	const mark = proxy.mark();
 	const root = join(cwd, "opencode-home");
-	const configDir = join(root, "config", "opencode");
-	const pluginDir = join(configDir, "plugins");
-	mkdirSync(pluginDir, { recursive: true });
-	const pluginLink = join(pluginDir, "opencode-vibe");
-	rmSync(pluginLink, { recursive: true, force: true });
-	symlinkSync(pluginRoot, pluginLink, "dir");
+	const env = isolatedHome(root);
+	const configDir = join(env.XDG_CONFIG_HOME, "opencode");
+	mkdirSync(configDir, { recursive: true });
 	writeFileSync(
 		join(configDir, "opencode.jsonc"),
-		`${JSON.stringify({ $schema: "https://opencode.ai/config.json", model: `mistral-vibe/${MODEL}` }, null, "\t")}\n`,
+		`${JSON.stringify({ $schema: "https://opencode.ai/config.json", plugins: [pluginRoot], model: `mistral-vibe/${MODEL}` }, null, "\t")}\n`,
 	);
 
 	const { code, stdout, stderr } = await execute(
@@ -163,20 +186,30 @@ async function runOpenCode(baseUrl, cwd) {
 		{
 			cwd: join(cwd, "work-opencode"),
 			env: {
-				HOME: join(root, "home"),
-				XDG_CONFIG_HOME: join(root, "config"),
-				XDG_DATA_HOME: join(root, "data"),
-				XDG_CACHE_HOME: join(root, "cache"),
-				XDG_STATE_HOME: join(root, "state"),
+				...env,
 				MISTRAL_API_KEY: API_KEY,
 				MISTRAL_VIBE_API_BASE: baseUrl,
-				// Vibe is run with `-p`, so the metadata must say programmatic.
+				// The private OpenCode server only sees `serve --stdio`, while
+				// Vibe can see that it was launched with `-p`.
 				MISTRAL_VIBE_ENTRYPOINT: "programmatic",
 				OPENCODE_DISABLE_AUTOUPDATE: "1",
 			},
 		},
 	);
 	return { code, stdout, stderr, chatRequests: primaryRequests(proxy.since(mark)) };
+}
+
+function isolatedHome(root) {
+	const env = {
+		HOME: join(root, "home"),
+		XDG_CONFIG_HOME: join(root, "config"),
+		XDG_DATA_HOME: join(root, "data"),
+		XDG_CACHE_HOME: join(root, "cache"),
+		XDG_STATE_HOME: join(root, "state"),
+		XDG_RUNTIME_DIR: join(root, "runtime"),
+	};
+	for (const dir of Object.values(env)) mkdirSync(dir, { recursive: true, mode: 0o700 });
+	return env;
 }
 
 /**
@@ -231,12 +264,13 @@ function vibeConfig(baseUrl) {
 /** Run a CLI with a deadline, returning its output rather than throwing. */
 async function execute(file, args, { cwd, env }) {
 	mkdirSync(cwd, { recursive: true });
+	const inherited = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(OPENCODE|MISTRAL|VIBE)(_|$)/u.test(name)));
 	return await new Promise((resolve) => {
 		// stdin is closed on purpose: a CLI that drains it would otherwise wait
 		// forever on a pipe this test never writes to.
 		const child = spawn(file, args, {
 			cwd,
-			env: { ...process.env, ...env },
+			env: { ...inherited, ...env },
 			stdio: ["ignore", "pipe", "pipe"],
 		});
 		let stdout = "";

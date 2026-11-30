@@ -7,7 +7,7 @@
 >
 > [Terms of service](https://legal.mistral.ai/terms/)
 
-An [OpenCode](https://opencode.ai) plugin for Mistral that sends the same requests as the [Vibe](https://github.com/mistralai/mistral-vibe) CLI, headers included. This bypasses Mistral's [update](https://www.reddit.com/r/MistralAI/comments/1y3nr3a/vibe_update_vibe_allowance_changes) that counts third-party coding tools as API usage, since the traffic looks like Vibe's own.
+An [OpenCode](https://opencode.ai) plugin that uses Mistral's native streaming adapter and shapes chat requests like the [Vibe](https://github.com/mistralai/mistral-vibe) CLI. OpenCode supplies its own prompts and tools, and its HTTP transport may add tracing headers.
 
 There is a version for pi too: [pi-vibe](https://github.com/Kyiro/pi-vibe).
 
@@ -40,7 +40,7 @@ All optional.
 | `MISTRAL_VIBE_VERSION` | Vibe version stamped in requests, when a newer Vibe ships |
 | `MISTRAL_VIBE_NO_BROWSER` | Set to `1` to use the URL instead of opening a browser |
 | `MISTRAL_VIBE_MAX_TOKENS` | Cap output tokens per turn |
-| `MISTRAL_VIBE_ENTRYPOINT` | Override the reported entrypoint: `cli`, `acp`, `desktop`, or `programmatic` |
+| `MISTRAL_VIBE_ENTRYPOINT` | Override the reported entrypoint: `cli`, `acp`, `desktop`, or `programmatic`. The OpenCode server defaults to `cli` when it cannot see the client's launch mode. |
 
 ## License
 

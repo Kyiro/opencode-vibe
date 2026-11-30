@@ -18,12 +18,13 @@ import {
 	vibeMetadata,
 	vibePayload,
 } from "../src/request.ts";
-import { createRuntime, detectLaunchIdentity } from "../src/runtime.ts";
+import { detectLaunchIdentity, primaryAttribution } from "../src/runtime.ts";
+import { shapedHeaders } from "../src/session.ts";
 
 const VERSION = "3.1.5";
 const SESSION = "0193f0c4-1a2b-7c3d-8e4f-5a6b7c8d9e0f";
 const launch = { entrypoint: "programmatic" as const, clientName: "vibe_programmatic" };
-const userTurnId = `user-turn-${SESSION.replaceAll("-", "")}`;
+const userTurnId = "msg-user-turn";
 
 function shaped<T = Record<string, unknown>>(payload: Record<string, unknown>, context: VibeRequestContext = {}): T {
 	return vibePayload(payload, context, VERSION) as T;
@@ -39,14 +40,26 @@ test("headers carry the User-Agent, and affinity only for a session", () => {
 });
 
 test("metadata carries Vibe's attribution, and caller metadata wins", () => {
-	const metadata = vibeMetadata({ sessionId: SESSION, launch, iteration: 1, callType: "secondary_call" }, VERSION);
+	const metadata = vibeMetadata({ sessionId: SESSION, parentSessionId: "parent", launch, messageId: userTurnId, callType: "secondary_call" }, VERSION);
 	assert.equal(metadata.agent_version, VERSION);
 	assert.equal(metadata.client_name, "vibe_programmatic");
 	assert.equal(metadata.call_source, "vibe_code");
 	assert.equal(metadata.host_kind, "local");
 	assert.equal(metadata.call_type, "secondary_call");
-	assert.equal(metadata.message_id, `${userTurnId}-2`);
+	assert.equal(metadata.message_id, userTurnId);
+	assert.equal(metadata.parent_session_id, "parent");
 	assert.equal(vibeMetadata({ metadata: { call_type: "custom" } }, VERSION).call_type, "custom");
+});
+
+test("child requests keep their cache affinity and drop internal identity headers", () => {
+	const headers = shapedHeaders(new Headers({
+		"x-session-affinity": "root",
+		"x-parent-session-id": "parent",
+		"x-opencode-vibe-message-id": userTurnId,
+	}), "child");
+	assert.equal(headers.get("x-affinity"), "root");
+	assert.equal(headers.has("x-parent-session-id"), false);
+	assert.equal(headers.has("x-opencode-vibe-message-id"), false);
 });
 
 test("temperature defaults to Vibe's value, and an explicit one survives", () => {
@@ -72,7 +85,7 @@ test("a forced tool choice reaches Mistral, because OpenCode depends on it", () 
 	const tools = [{ type: "function", function: { name: "read", parameters: {} } }];
 	assert.equal(
 		shaped<{ tool_choice: unknown }>({ tools, tool_choice: "required" }).tool_choice,
-		"required",
+		"any",
 	);
 	assert.deepEqual(
 		shaped<{ tool_choice: unknown }>({ tools, tool_choice: { type: "function", function: { name: "read" } } }).tool_choice,
@@ -128,12 +141,15 @@ test("an assistant tool call carries null content, prefix, index, and string arg
 	assert.equal(message[1]!.name, "bash");
 });
 
-test("a replayed reasoning field is dropped, because Vibe's requests carry none", () => {
+test("OpenAI-style reasoning fields are removed, but native thinking is replayed", () => {
 	const assistant = shaped<{ messages: Array<Record<string, unknown>> }>({
 		messages: [
 			{
 				role: "assistant",
-				content: "ok",
+				content: [
+					{ type: "thinking", thinking: [{ type: "text", text: "h" }, { type: "text", text: "mm" }], closed: true, signature: "sig" },
+					{ type: "text", text: "ok" },
+				],
 				reasoning: "hmm",
 				reasoning_content: "hmm",
 				reasoning_text: "hmm",
@@ -145,7 +161,10 @@ test("a replayed reasoning field is dropped, because Vibe's requests carry none"
 	for (const key of ["reasoning", "reasoning_content", "reasoning_text", "reasoning_details", "reasoning_opaque"]) {
 		assert.equal(key in assistant, false, `${key} should have been dropped`);
 	}
-	assert.equal(assistant.content, "ok");
+	assert.deepEqual(assistant.content, [
+		{ type: "thinking", thinking: [{ type: "text", text: "hmm" }] },
+		{ type: "text", text: "ok" },
+	]);
 });
 
 test("only the newest images survive; the older ones become Vibe's note", () => {
@@ -216,28 +235,12 @@ test("launch detection maps a headless run to Vibe's programmatic client", () =>
 	});
 });
 
-test("the first primary request is the main call and each follow-up is secondary", () => {
-	const runtime = createRuntime({ launch });
-	runtime.notePrompt("session-1");
-	assert.deepEqual(runtime.noteModelRequest("session-1", "primary"), { callType: "main_call", iteration: 0 });
-	assert.deepEqual(runtime.takeRequest("session-1", "primary"), { callType: "main_call", iteration: 0 });
-	assert.deepEqual(runtime.noteModelRequest("session-1", "primary"), { callType: "secondary_call", iteration: 1 });
-	assert.deepEqual(runtime.takeRequest("session-1", "primary"), { callType: "secondary_call", iteration: 1 });
-	assert.deepEqual(runtime.noteModelRequest("session-1", "title"), { callType: "title_generation", iteration: 0 });
-
-	runtime.notePrompt("session-1");
-	assert.deepEqual(runtime.noteModelRequest("session-1", "primary"), { callType: "main_call", iteration: 0 });
-});
-
-test("a new prompt drops a body the interrupted turn announced but never sent", () => {
-	const runtime = createRuntime({ launch });
-	runtime.notePrompt("session-1");
-	runtime.noteModelRequest("session-1", "primary");
-	runtime.takeRequest("session-1", "primary");
-	// The step is interrupted after its body was built, so the queue keeps an entry.
-	runtime.noteModelRequest("session-1", "primary");
-	runtime.notePrompt("session-1");
-	assert.deepEqual(runtime.noteModelRequest("session-1", "primary"), { callType: "main_call", iteration: 0 });
-	assert.deepEqual(runtime.takeRequest("session-1", "primary"), { callType: "main_call", iteration: 0 });
-	assert.deepEqual(runtime.takeRequest("session-1", "primary"), { callType: "secondary_call", iteration: 1 });
+test("the same user message identifies retries and tool continuations until a new prompt is active", () => {
+	const user = { role: "user", id: userTurnId } as const;
+	const assistant = { role: "assistant", id: "assistant-step" } as const;
+	const tool = { role: "tool", id: undefined } as const;
+	const next = { role: "user", id: "next-turn" } as const;
+	assert.deepEqual(primaryAttribution([user]), { callType: "main_call", messageId: userTurnId });
+	assert.deepEqual(primaryAttribution([user, assistant, tool]), { callType: "secondary_call", messageId: userTurnId });
+	assert.deepEqual(primaryAttribution([user, assistant, tool, next]), { callType: "main_call", messageId: next.id });
 });

@@ -30,6 +30,7 @@ export async function startCaptureProxy({
 	toolArguments = '{"command":"echo vibe-differential"}',
 } = {}) {
 	const captures = [];
+	let primaryAttempts = 0;
 	const server = createServer((request, response_) => {
 		const chunks = [];
 		request.on("data", (chunk) => chunks.push(chunk));
@@ -45,7 +46,10 @@ export async function startCaptureProxy({
 			captures.push(capture);
 
 			if (request.method === "POST" && CHAT_COMPLETIONS.test(request.url ?? "")) {
-				sendCompletion(response_, { body, text: response, scenario, toolArguments });
+				const payload = JSON.parse(body);
+				const primary = payload.tools?.length > 0;
+				const retry = scenario === "object-tool" && primary && primaryAttempts++ === 0;
+				sendCompletion(response_, { payload, text: response, scenario, toolArguments, retry });
 				return;
 			}
 			response_.writeHead(404, { "content-type": "application/json" });
@@ -84,20 +88,14 @@ export async function startCaptureProxy({
  * `shell`. The canned call must name a tool the answering CLI actually has, so
  * read the tool list from the request the CLI just sent.
  */
-function toolName(body) {
-	try {
-		const parsed = JSON.parse(body);
-		if (Array.isArray(parsed.tools) && parsed.tools.some((tool) => tool?.function?.name === "shell")) return "shell";
-	} catch {
-		// Fall through to Vibe's tool.
-	}
-	return "bash";
+function toolName(payload) {
+	return payload.tools.some((tool) => tool?.function?.name === "shell") ? "shell" : "bash";
 }
 
-function sendCompletion(response, { body, text, scenario, toolArguments }) {
-	const model = safeModel(body);
-	const wantsToolCall = scenario === "tool" && !hasToolResult(body);
-	if (!isStreaming(body)) {
+function sendCompletion(response, { payload, text, scenario, toolArguments, retry }) {
+	const { model = "mistral-large-4-0", stream } = payload;
+	const wantsToolCall = scenario !== "text" && payload.tools?.length > 0 && !payload.messages.some((message) => message.role === "tool");
+	if (stream === false) {
 		response.writeHead(200, { "content-type": "application/json" });
 		response.end(
 			JSON.stringify({
@@ -127,19 +125,28 @@ function sendCompletion(response, { body, text, scenario, toolArguments }) {
 		"cache-control": "no-cache",
 		connection: "keep-alive",
 	});
+	if (retry) {
+		response.end(chunk({}, "network_error"));
+		return;
+	}
 	if (wantsToolCall) {
-		// One complete tool call, then the finish reason a Mistral tool turn
-		// carries. Both CLIs then run the tool and send a second request.
-		response.write(chunk({ role: "assistant", content: "" }, null));
+		// Reasoning arrives as native Mistral content parts before the tool call.
+		response.write(chunk({
+			role: "assistant",
+			content: [{ type: "thinking", thinking: [{ type: "text", text: "Run the requested command." }], closed: true }],
+		}, null));
+		const name = toolName(payload);
+		const args = JSON.parse(toolArguments);
+		if (name === "shell") args.description = "Print the differential test marker";
 		response.write(
 			chunk(
 				{
 					tool_calls: [
 						{
 							index: 0,
-							id: "differentialToolCall1",
+							id: scenario === "object-tool" ? "non_mistral_tool_id" : "D1ffTool1",
 							type: "function",
-							function: { name: toolName(body), arguments: toolArguments },
+							function: { name, arguments: scenario === "object-tool" ? args : JSON.stringify(args) },
 						},
 					],
 				},
@@ -155,37 +162,11 @@ function sendCompletion(response, { body, text, scenario, toolArguments }) {
 	}
 
 	response.write(chunk({ role: "assistant", content: "" }, null));
-	response.write(chunk({ content: text }, "stop"));
+	const content = scenario === "text" ? text : [{ type: "text", text }];
+	response.write(chunk({ content }, "stop"));
 	response.write(chunk({ content: "" }, "stop", { prompt_tokens: 11, completion_tokens: 1, total_tokens: 12 }));
 	response.write("data: [DONE]\n\n");
 	response.end();
-}
-
-/** Whether a request already carries a tool result, i.e. the turn after the call. */
-function hasToolResult(body) {
-	try {
-		const parsed = JSON.parse(body);
-		return Array.isArray(parsed.messages) && parsed.messages.some((message) => message.role === "tool");
-	} catch {
-		return false;
-	}
-}
-
-function safeModel(body) {
-	try {
-		const parsed = JSON.parse(body);
-		return typeof parsed.model === "string" ? parsed.model : "mistral-large-4-0";
-	} catch {
-		return "mistral-large-4-0";
-	}
-}
-
-function isStreaming(body) {
-	try {
-		return JSON.parse(body).stream !== false;
-	} catch {
-		return true;
-	}
 }
 
 /** `rawHeaders` is a flat [name, value, ...] list; keep every duplicate. */

@@ -123,11 +123,12 @@ test("a provider config entry keeps its models and overrides while getting the c
 			id: "mistral-vibe",
 			name: "Custom Vibe",
 			activation: "enabled",
+			package: "@opencode/ai/providers/openai-compatible",
 			settings: { baseURL: "https://proxy.example/v1" },
 		},
 		models: new Map([
 			["deepseek-v4-1-flash-1017", { id: "deepseek-v4-1-flash-1017", modelID: "custom-model-id", providerID: "mistral-vibe", name: "Custom DeepSeek" }],
-			["my-model", { id: "my-model", providerID: "mistral-vibe", name: "My Model" }],
+			["my-model", { id: "my-model", providerID: "mistral-vibe", name: "My Model", package: "@opencode/ai/providers/openai-compatible" }],
 		]),
 	};
 	const editor = fakeEditor(sourceRecord(), existing);
@@ -142,6 +143,7 @@ test("a provider config entry keeps its models and overrides while getting the c
 	assert.equal(record.models.get("deepseek-v4-1-flash-1017")?.name, "Custom DeepSeek");
 	assert.equal(record.models.get("deepseek-v4-1-flash-1017")?.modelID, "custom-model-id");
 	assert.equal(record.models.get("my-model")?.name, "My Model");
+	assert.equal(record.models.get("my-model")?.package, undefined);
 	assert.equal(record.models.get("my-model")?.providerID, PROVIDER_ID);
 });
 
@@ -231,4 +233,3 @@ test("Vibe's .env key is imported when needed and refreshed when rotated", async
 	assert.deepEqual(connected, ["from-vibe", "rotated"]);
 	rmSync(home, { recursive: true, force: true });
 });
-

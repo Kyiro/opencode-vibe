@@ -20,7 +20,7 @@
 /**
  * Headers that describe the HTTP stack rather than the integration.
  *
- * `host`, `connection`, `content-length`, `keep-alive`, and `accept-encoding`
+ * `host`, `connection`, `content-length`, and `keep-alive`
  * are chosen by the client library. `sec-fetch-mode` and `accept-language` are
  * added by Node's own `fetch` (undici) on every request, below anything a
  * provider can influence, and Vibe's Python HTTP client sends neither. `b3`,
@@ -32,7 +32,6 @@ const TRANSPORT_HEADERS = new Set([
 	"host",
 	"connection",
 	"content-length",
-	"accept-encoding",
 	"accept-language",
 	"sec-fetch-mode",
 	"keep-alive",
@@ -63,6 +62,7 @@ const LEAF_CONTENT_PATHS = [
 	"messages[].content",
 	"messages[].content[].text",
 	"messages[].content[].thinking[].text",
+	"messages[].tool_call_id",
 	"messages[].name",
 	"tools[].function.name",
 	"tools[].function.description",

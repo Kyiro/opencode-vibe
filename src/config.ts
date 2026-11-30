@@ -14,8 +14,8 @@ export const PROVIDER_ID = "mistral-vibe";
 /** Display name in `/connect`, `/models`, and the status line. */
 export const PROVIDER_NAME = "Mistral Vibe";
 
-/** The OpenCode provider package that speaks the OpenAI chat-completions wire format. */
-export const PROVIDER_PACKAGE = "@opencode/ai/providers/openai-compatible";
+/** OpenCode's native Mistral chat protocol, including its stream decoder. */
+export const PROVIDER_PACKAGE = "@opencode/ai/providers/mistral";
 
 /** Vibe's own API-key variable, so an existing Vibe setup needs no second login. */
 export const API_KEY_ENV_VAR = "MISTRAL_API_KEY";

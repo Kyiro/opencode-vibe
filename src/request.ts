@@ -1,7 +1,7 @@
 /**
  * Shaping one request into the request Vibe would have sent.
  *
- * OpenCode's provider package already builds the endpoint, the OpenAI
+ * OpenCode's Mistral package already builds the endpoint, the native
  * chat-completions payload, and the SSE parsing. What it does not do is Vibe's
  * house style: the headers, a handful of body fields, and the shape of a
  * content block. All of it is applied here as pure functions over the JSON
@@ -35,6 +35,8 @@ const REPLAYED_REASONING_FIELDS = ["reasoning_content", "reasoning", "reasoning_
 export interface VibeRequestContext {
 	/** The session the request belongs to; Vibe's `x-affinity` and `session_id`. */
 	sessionId?: string;
+	/** The parent session, when this is a child. */
+	parentSessionId?: string;
 	/** Caller metadata, merged over Vibe's attribution fields. */
 	metadata?: Record<string, unknown>;
 	/** Sampling temperature to use when the caller expressed no preference. */
@@ -46,8 +48,8 @@ export interface VibeRequestContext {
 	maxTokens?: number;
 	/** Vibe's `agent_entrypoint` and `client_name` for this launch. */
 	launch?: { entrypoint: string; clientName: string };
-	/** This request's zero-based iteration within the turn. */
-	iteration?: number;
+	/** Stable identifier of the user message this request is answering. */
+	messageId?: string;
 	/** Vibe's `call_type` for this request. */
 	callType?: string;
 }
@@ -86,14 +88,13 @@ export function vibeMetadata(context: VibeRequestContext, version: string): Reco
 	metadata.version = version;
 	metadata.terminal_emulator = terminalEmulator();
 	if (context.sessionId) metadata.session_id = context.sessionId;
+	if (context.parentSessionId) metadata.parent_session_id = context.parentSessionId;
 	// `main_call` is the agent turn; Vibe's other call types are the secondary
 	// completions (tool iterations, compaction, titles).
 	metadata.call_type = context.callType ?? "main_call";
 	metadata.call_source = "vibe_code";
 	metadata.host_kind = "local";
-	if (context.sessionId) {
-		metadata.message_id = `user-turn-${context.sessionId.replace(/[^A-Za-z0-9]/gu, "")}-${(context.iteration ?? 0) + 1}`;
-	}
+	if (context.messageId) metadata.message_id = context.messageId;
 	return { ...metadata, ...context.metadata };
 }
 
@@ -125,6 +126,7 @@ export function vibePayload(payload: unknown, context: VibeRequestContext, versi
 	if (!isRecord(payload)) return payload;
 	const messages = Array.isArray(payload.messages) ? payload.messages : [];
 	const toolNames = collectToolNames(messages);
+	const effort = payload.reasoning_effort;
 	const shapedMessages = messages.map((message) => shapeMessage(message, toolNames));
 	const shaped: Record<string, unknown> = {
 		model: payload.model,
@@ -142,9 +144,9 @@ export function vibePayload(payload: unknown, context: VibeRequestContext, versi
 		// does, for structured output and for an agent that must call one tool, so
 		// the field travels when it is present: without it the model answers in
 		// text and OpenCode fails with "did not call the forced tool".
-		if (payload.tool_choice !== undefined) shaped.tool_choice = payload.tool_choice;
+		if (payload.tool_choice !== undefined) shaped.tool_choice = payload.tool_choice === "required" ? "any" : payload.tool_choice;
 	}
-	if (payload.reasoning_effort !== undefined) shaped.reasoning_effort = payload.reasoning_effort;
+	if (effort !== undefined) shaped.reasoning_effort = effort === "off" ? "none" : effort;
 	if (payload.top_p !== undefined) shaped.top_p = payload.top_p;
 	if (context.maxTokens !== undefined) shaped.max_tokens = context.maxTokens;
 	return shaped;
@@ -188,19 +190,19 @@ function shapeMessage(message: unknown, toolNames: Map<string, string>): unknown
 		});
 	}
 
-	if (Array.isArray(shaped.content)) shaped.content = shapeContent(shaped.content);
+	if (Array.isArray(shaped.content)) {
+		shaped.content = shaped.role === "assistant"
+			? shapeAssistantContent(shaped.content)
+			: shapeContent(shaped.content);
+	}
 
-	// Mistral's input schema has no reasoning fields and rejects one with 422
-	// `extra_forbidden`, and Vibe never replays thinking, so the fields are
-	// dropped. The thinking a response carried stays in the transcript, not on
-	// the wire.
+	// Mistral accepts thinking as typed content, not as OpenAI-style fields.
 	for (const key of REPLAYED_REASONING_FIELDS) delete shaped[key];
 
 	// Vibe's `_content(message.content) or None`: an assistant message that only
 	// calls tools carries `content: null`, not an empty string and not nothing.
-	const callsTools = Array.isArray(shaped.tool_calls) || Array.isArray(shaped.toolCalls);
 	if (shaped.role === "assistant") {
-		if (callsTools && !shaped.content) shaped.content = null;
+		if (!shaped.content) shaped.content = null;
 		// The Mistral SDK's assistant message carries `prefix`, and Vibe's replay
 		// path writes false unless the message is a prefix continuation.
 		if (shaped.prefix === undefined) shaped.prefix = false;
@@ -213,6 +215,21 @@ function shapeMessage(message: unknown, toolNames: Map<string, string>): unknown
 		if (typeof callId === "string" && toolNames.has(callId)) shaped.name = toolNames.get(callId);
 	}
 	return shaped;
+}
+
+/**
+ * The native adapter only attaches thinking blocks from this model; prior
+ * reasoning from a different model has already been removed. Vibe replays the
+ * text of these blocks, without the stream's signature or closed flag.
+ */
+function shapeAssistantContent(content: unknown[]): unknown {
+	const text = content.filter(isTextBlock).map((part) => part.text).join("\n\n");
+	const thinking = content.flatMap((part) => {
+		if (!isRecord(part) || part.type !== "thinking" || !Array.isArray(part.thinking)) return [];
+		const text = part.thinking.filter(isTextBlock).map((item) => item.text).join("");
+		return text ? [{ type: "thinking", thinking: [{ type: "text", text }] }] : [];
+	});
+	return thinking.length > 0 ? [...thinking, ...(text ? [{ type: "text", text }] : [])] : text;
 }
 
 /** Map every assistant tool-call id to its function name, for tool messages. */
@@ -238,8 +255,8 @@ function collectToolNames(messages: unknown[]): Map<string, string> {
  */
 function shapeContent(content: unknown[]): unknown {
 	const blocks = content.map(shapeChunk);
-	if (blocks.some((block) => !isTextBlock(block))) return blocks;
-	return blocks.map((block) => (block as { text: string }).text).join("\n\n");
+	if (!blocks.every(isTextBlock)) return blocks;
+	return blocks.map((block) => block.text).join("\n\n");
 }
 
 /** One content block in Vibe's shape. */
@@ -271,7 +288,7 @@ function shapeDocument(chunk: Record<string, unknown>): unknown {
 	return document;
 }
 
-function isTextBlock(block: unknown): boolean {
+function isTextBlock(block: unknown): block is { type: "text"; text: string } {
 	return isRecord(block) && block.type === "text" && typeof block.text === "string";
 }
 
