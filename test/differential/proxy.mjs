@@ -130,11 +130,10 @@ function sendCompletion(response, { payload, text, scenario, toolArguments, retr
 		return;
 	}
 	if (wantsToolCall) {
-		// Reasoning arrives as native Mistral content parts before the tool call.
-		response.write(chunk({
-			role: "assistant",
-			content: [{ type: "thinking", thinking: [{ type: "text", text: "Run the requested command." }], closed: true }],
-		}, null));
+		const reasoning = scenario === "compat"
+			? { reasoning_content: "Review the attached PDF.", content: "Checking." }
+			: { content: [{ type: "thinking", thinking: [{ type: "text", text: "Run the requested command." }], closed: true }] };
+		response.write(chunk({ role: "assistant", ...reasoning }, null));
 		const name = toolName(payload);
 		const args = JSON.parse(toolArguments);
 		if (name === "shell") args.description = "Print the differential test marker";
@@ -162,7 +161,7 @@ function sendCompletion(response, { payload, text, scenario, toolArguments, retr
 	}
 
 	response.write(chunk({ role: "assistant", content: "" }, null));
-	const content = scenario === "text" ? text : [{ type: "text", text }];
+	const content = scenario === "text" || scenario === "compat" ? text : [{ type: "text", text }];
 	response.write(chunk({ content }, "stop"));
 	response.write(chunk({ content: "" }, "stop", { prompt_tokens: 11, completion_tokens: 1, total_tokens: 12 }));
 	response.write("data: [DONE]\n\n");

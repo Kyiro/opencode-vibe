@@ -32,6 +32,7 @@
 		"test:differential": "node test/differential/run.mjs",
 		"test:differential:tool": "node test/differential/run.mjs --scenario=tool",
 		"test:stream": "node test/differential/run.mjs --scenario=object-tool",
+		"test:compat": "node test/differential/run.mjs --scenario=compat",
 		"typecheck": "tsc --noEmit",
 		"prepublishOnly": "npm run typecheck && npm test"
 	},

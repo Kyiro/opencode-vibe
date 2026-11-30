@@ -11,6 +11,7 @@
  *   node test/differential/run.mjs             # both CLIs, compare, exit code
  *   node test/differential/run.mjs --only=vibe # capture one side and stop
  *   npm run test:stream                        # OpenCode retry and native SSE
+ *   npm run test:compat                        # proxy reasoning and PDF filenames
  *   VIBE_BIN=/path/to/vibe node test/differential/run.mjs
  *   OPENCODE_BIN=/path/to/opencode node test/differential/run.mjs
  *
@@ -60,8 +61,11 @@ const captureOnly = process.argv.find((argument) => argument.startsWith("--only=
  */
 const scenario = process.argv.find((argument) => argument.startsWith("--scenario="))?.split("=")[1] ?? "text";
 const retried = scenario === "object-tool";
-const only = retried ? "opencode" : captureOnly;
+const compat = scenario === "compat";
+const only = retried || compat ? "opencode" : captureOnly;
 const expectedRequests = scenario === "text" ? 1 : retried ? 3 : 2;
+const pdfName = "réview.pdf";
+const pdf = Buffer.from("%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n");
 
 const proxy = await startCaptureProxy({ scenario });
 const workdir = mkdtempSync(join(tmpdir(), "vibe-differential-"));
@@ -95,6 +99,20 @@ try {
 		assert.equal(run.code, 0, `${name} did not complete: ${run.stderr || run.stdout}`);
 		assert.equal(run.chatRequests.length, expectedRequests, `${name} sent an unexpected number of requests`);
 		if (name === "opencode") assert.match(run.stdout, /"type":"text".*"text":"ok"/u, "OpenCode did not finish the turn");
+		if (compat) {
+			assert.match(run.stdout, /"type":"reasoning".*Review the attached PDF\./u, "OpenCode did not show proxy reasoning");
+			for (const request of run.chatRequests) {
+				const documents = JSON.parse(request.body).messages
+					.flatMap((message) => Array.isArray(message.content) ? message.content : [])
+					.filter((part) => part.type === "document_url");
+				assert.deepEqual(documents, [{
+					type: "document_url",
+					document_url: `data:application/pdf;base64,${pdf.toString("base64")}`,
+					document_name: pdfName,
+				}]);
+				assert.equal(request.headers["x-opencode-vibe-document-names"], undefined);
+			}
+		}
 		if (expectedRequests === 1) continue;
 		const requests = run.chatRequests.map(({ body }) => JSON.parse(body));
 		const first = requests[0];
@@ -106,7 +124,8 @@ try {
 		if (retried) assert.deepEqual(requests[1], first, "Retry changed the model request");
 		const assistant = second.messages.find((message) => message.role === "assistant");
 		const tool = second.messages.find((message) => message.role === "tool");
-		assert.deepEqual(assistant?.content, [{ type: "thinking", thinking: [{ type: "text", text: "Run the requested command." }] }]);
+		if (compat) assert.equal(assistant?.content, "Checking.", "Proxy reasoning must stay out of request history");
+		else assert.deepEqual(assistant?.content, [{ type: "thinking", thinking: [{ type: "text", text: "Run the requested command." }] }]);
 		assert.match(tool?.tool_call_id ?? "", /^[A-Za-z0-9]{9}$/u);
 		assert.equal(assistant?.tool_calls?.[0]?.id, tool.tool_call_id);
 		const output = name === "vibe" ? JSON.parse(tool.content).stdout : tool.content;
@@ -166,9 +185,17 @@ async function runOpenCode(baseUrl, cwd) {
 	const env = isolatedHome(root);
 	const configDir = join(env.XDG_CONFIG_HOME, "opencode");
 	mkdirSync(configDir, { recursive: true });
+	const config = { $schema: "https://opencode.ai/config.json", plugins: [pluginRoot], model: `mistral-vibe/${MODEL}` };
+	const attachment = join(cwd, pdfName);
+	if (compat) {
+		writeFileSync(attachment, pdf);
+		config.provider = {
+			"mistral-vibe": { models: { [MODEL]: { attachment: true, modalities: { input: ["text", "pdf"] } } } },
+		};
+	}
 	writeFileSync(
 		join(configDir, "opencode.jsonc"),
-		`${JSON.stringify({ $schema: "https://opencode.ai/config.json", plugins: [pluginRoot], model: `mistral-vibe/${MODEL}` }, null, "\t")}\n`,
+		`${JSON.stringify(config, null, "\t")}\n`,
 	);
 
 	const { code, stdout, stderr } = await execute(
@@ -181,6 +208,7 @@ async function runOpenCode(baseUrl, cwd) {
 			"--auto",
 			"--model",
 			`mistral-vibe/${MODEL}#high`,
+			...(compat ? ["--thinking", "--file", attachment] : []),
 			probePrompt(scenario),
 		],
 		{

@@ -14,6 +14,7 @@
 import { readFileSync } from "node:fs";
 import { release as osRelease } from "node:os";
 import { DEFAULT_TEMPERATURE } from "./config.ts";
+import { PROXY_REASONING } from "./response.ts";
 
 /**
  * The Mistral API rejects a request carrying more images than the model allows,
@@ -31,6 +32,12 @@ export const DROPPED_IMAGE_TEXT = `[Image removed: only the ${MAX_REQUEST_IMAGES
  */
 const REPLAYED_REASONING_FIELDS = ["reasoning_content", "reasoning", "reasoning_text", "reasoning_details", "reasoning_opaque"];
 
+/** PDF filenames in the order the native adapter lowers each role's attachments. */
+export interface DocumentNames {
+	user: string[];
+	tool: string[];
+}
+
 /** What a shaped request needs to know about the turn it belongs to. */
 export interface VibeRequestContext {
 	/** The session the request belongs to; Vibe's `x-affinity` and `session_id`. */
@@ -39,6 +46,7 @@ export interface VibeRequestContext {
 	parentSessionId?: string;
 	/** Caller metadata, merged over Vibe's attribution fields. */
 	metadata?: Record<string, unknown>;
+	documentNames?: DocumentNames;
 	/** Sampling temperature to use when the caller expressed no preference. */
 	temperature?: number;
 	/**
@@ -128,6 +136,7 @@ export function vibePayload(payload: unknown, context: VibeRequestContext, versi
 	const toolNames = collectToolNames(messages);
 	const effort = payload.reasoning_effort;
 	const shapedMessages = messages.map((message) => shapeMessage(message, toolNames));
+	if (context.documentNames) restoreDocumentNames(shapedMessages, context.documentNames);
 	const shaped: Record<string, unknown> = {
 		model: payload.model,
 		messages: capImages(shapedMessages),
@@ -150,6 +159,23 @@ export function vibePayload(payload: unknown, context: VibeRequestContext, versi
 	if (payload.top_p !== undefined) shaped.top_p = payload.top_p;
 	if (context.maxTokens !== undefined) shaped.max_tokens = context.maxTokens;
 	return shaped;
+}
+
+function restoreDocumentNames(messages: unknown[], names: DocumentNames): void {
+	for (const role of ["user", "tool"] as const) {
+		if (!names[role].length) continue;
+		const documents = messages.flatMap((message) => {
+			if (!isRecord(message) || message.role !== role || !Array.isArray(message.content)) return [];
+			return message.content.filter((part): part is Record<string, unknown> =>
+				isRecord(part) && part.type === "document_url" && typeof part.document_url === "string");
+		});
+		// If the adapter omitted a document, don't label another one with its name.
+		if (documents.length !== names[role].length) continue;
+		for (const [index, document] of documents.entries()) {
+			const name = names[role][index];
+			if (document.document_name === undefined && typeof name === "string") document.document_name = name;
+		}
+	}
 }
 
 /**
@@ -226,7 +252,9 @@ function shapeAssistantContent(content: unknown[]): unknown {
 	const text = content.filter(isTextBlock).map((part) => part.text).join("\n\n");
 	const thinking = content.flatMap((part) => {
 		if (!isRecord(part) || part.type !== "thinking" || !Array.isArray(part.thinking)) return [];
-		const text = part.thinking.filter(isTextBlock).map((item) => item.text).join("");
+		// Proxies that send legacy reasoning may reject typed thinking in request history.
+		const text = part.thinking.filter((item) => isTextBlock(item) && !(PROXY_REASONING in item))
+			.map((item) => item.text).join("");
 		return text ? [{ type: "thinking", thinking: [{ type: "text", text }] }] : [];
 	});
 	return thinking.length > 0 ? [...thinking, ...(text ? [{ type: "text", text }] : [])] : text;
@@ -263,6 +291,7 @@ function shapeContent(content: unknown[]): unknown {
 function shapeChunk(chunk: unknown): unknown {
 	if (!isRecord(chunk)) return chunk;
 	if (chunk.type === "file") return shapeDocument(chunk);
+	if (chunk.type === "document_url") return { ...chunk };
 	if (chunk.type !== "image_url") return chunk;
 	const url = chunk.image_url;
 	// Vibe sends the object form, which is also what the OpenAI-compatible
