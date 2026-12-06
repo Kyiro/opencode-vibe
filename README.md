@@ -29,6 +29,12 @@ Run `/connect`, choose "Mistral Vibe" and pick an authentication method. An exis
 
 Models come from OpenCode's Mistral catalog, so pick one with `/models`. To add a model OpenCode does not list, declare it under `providers.mistral-vibe.models` in `opencode.json`.
 
+## Plan usage
+
+While a Mistral Vibe model is selected, the footer shows how much of the monthly Vibe Code allowance is used, as Vibe's own footer does. `/vibe-usage` gives Vibe's `/usage` reply: the percentage used and when it resets. OpenCode's own `/usage` shows OpenCode Console limits only.
+
+The usage comes from the same requests Vibe makes: `/api/vibe/whoami` on the console, and `/v1/billing/subscription` and `/v1/billing/budget` on the API, with the same headers and timing. Neither display starts a model turn.
+
 ## Configuration
 
 All optional.
