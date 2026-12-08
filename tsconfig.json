@@ -12,7 +12,9 @@
 		"verbatimModuleSyntax": true,
 		"erasableSyntaxOnly": true,
 		"skipLibCheck": true,
-		"types": ["node"]
+		"types": ["node"],
+		"jsx": "preserve",
+		"jsxImportSource": "@opentui/solid"
 	},
-	"include": ["src/**/*.ts", "test/**/*.ts"]
+	"include": ["src/**/*.ts", "src/**/*.tsx", "test/**/*.ts"]
 }
