@@ -1,14 +1,5 @@
-/**
- * The `mistral-vibe` provider: OpenCode's Mistral catalog and native chat
- * runtime, re-stamped with this provider's identity.
- *
- * OpenCode's provider model is a source definition plus a runtime package. The
- * Mistral source already carries the metadata that would be tedious and
- * error-prone to reproduce: context windows, prices, image input, and model
- * variants. Copying that snapshot keeps the two in step as OpenCode's catalog
- * grows, exactly as `pi-vibe` copies pi's Mistral catalog.
- */
-
+/** Combine OpenCode's Mistral metadata, Vibe's live catalog and local model overrides. */
+import type { CatalogModel } from "./catalog.ts";
 import { Model, Provider } from "@opencode/plugin";
 import { apiBase, PROVIDER_ID, PROVIDER_NAME, PROVIDER_PACKAGE } from "./config.ts";
 
@@ -43,14 +34,16 @@ export interface ProviderRecordLike {
  * complete definition each time. A model or setting already present under
  * `mistral-vibe` in `opencode.json` wins over the copied catalog default.
  */
-export function applyVibeProvider(editor: ProviderEditorLike): void {
+export function applyVibeProvider(editor: ProviderEditorLike, catalog: readonly CatalogModel[] = []): void {
 	const providerID = Provider.ID.make(PROVIDER_ID);
 	const source = editor.get(SOURCE_PROVIDER_ID);
 	const existing = editor.get(PROVIDER_ID);
 	const sourceInfo = source ? (structuredClone(source.provider) as Record<string, unknown>) : (Provider.Info.empty(providerID) as unknown as Record<string, unknown>);
 	const existingInfo = existing ? (structuredClone(existing.provider) as Record<string, unknown>) : {};
 	const info = mergeProviderInfo(sourceInfo, existingInfo, providerID);
-	const models = mergeModels(source ? cloneModels(source, providerID) : [fallbackModel(providerID)], existing, providerID);
+	const sourceModels = source ? cloneModels(source, providerID) : [];
+	if (!sourceModels.length && !catalog.length) sourceModels.push(fallbackModel(providerID));
+	const models = mergeModels(sourceModels, catalog, existing, providerID);
 
 	if (existing) {
 		editor.update(PROVIDER_ID, (provider) => {
@@ -113,6 +106,7 @@ function cloneModels(source: ProviderRecordLike, providerID: ReturnType<typeof P
  */
 function mergeModels(
 	sourceModels: Record<string, unknown>[],
+	catalog: readonly CatalogModel[],
 	existing: ProviderRecordLike | undefined,
 	providerID: ReturnType<typeof Provider.ID.make>,
 ): Record<string, unknown>[] {
@@ -120,6 +114,25 @@ function mergeModels(
 	for (const model of sourceModels) {
 		const id = modelIdentifier(model, undefined);
 		if (id) byId.set(id, model);
+	}
+	for (const model of catalog) {
+		const id = Model.ID.make(model.id);
+		const base = byId.get(id) ?? Model.Info.default(providerID, id);
+		const capabilities = { ...asRecord(base.capabilities) };
+		if (model.tools !== undefined) capabilities.tools = model.tools;
+		if (model.vision !== undefined) {
+			const inputs = new Set(Array.isArray(capabilities.input) ? capabilities.input : ["text"]);
+			if (model.vision) inputs.add("image");
+			else inputs.delete("image");
+			capabilities.input = [...inputs];
+		}
+		byId.set(id, {
+			...base,
+			name: model.name,
+			capabilities,
+			limit: model.context ? { ...asRecord(base.limit), context: model.context } : base.limit,
+			variants: model.reasoning?.map((level) => ({ id: level, settings: { reasoningEffort: level } })) ?? base.variants,
+		});
 	}
 	if (existing) {
 		for (const [key, model] of existing.models) {

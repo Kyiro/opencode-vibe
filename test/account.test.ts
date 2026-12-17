@@ -9,6 +9,7 @@ import type { AddressInfo } from "node:net";
 import { after, afterEach, test } from "node:test";
 import { gzipSync } from "node:zlib";
 import { AccountReader, activeApiKey } from "../src/account.ts";
+import { readCatalog } from "../src/catalog.ts";
 import type { PlatformGet } from "../src/platform-request.ts";
 
 interface Seen {
@@ -59,13 +60,9 @@ const vibeRoutes = (): Record<string, Route> => ({
 	"/v1/billing/budget": json(BUDGET),
 });
 
-test("every account request carries exactly the headers Vibe 3.2.1 sends, in its order", async () => {
-	const { base, seen } = await platform(vibeRoutes());
-	await new AccountReader().read({ apiKey: "KEY", activeModelIsVibe: true });
-
-	// Captured from Vibe 3.2.1's `HttpAccountGateway` and `HttpBillingGateway`.
+function platformHeaders(base: string): string[] {
 	const host = new URL(base).host;
-	const expected = [
+	return [
 		"Host", host,
 		"Accept", "*/*",
 		"Accept-Encoding", "gzip, deflate, br",
@@ -73,6 +70,13 @@ test("every account request carries exactly the headers Vibe 3.2.1 sends, in its
 		"User-Agent", "python-httpx2/2.16.0",
 		"Authorization", "Bearer KEY",
 	];
+}
+
+test("every account request carries exactly the headers Vibe sends, in its order", async () => {
+	const { base, seen } = await platform(vibeRoutes());
+	await new AccountReader().read({ apiKey: "KEY", activeModelIsVibe: true });
+
+	const expected = platformHeaders(base);
 	assert.deepEqual(seen.map((request) => request.path).toSorted(), ["/api/vibe/whoami", "/v1/billing/budget", "/v1/billing/subscription"]);
 	for (const request of seen) assert.deepEqual(request.rawHeaders, expected, request.path);
 });
@@ -200,4 +204,39 @@ test("the active key comes from the environment, a stored key, or a console sign
 	assert.equal(await activeApiKey(host({ type: "credential" }, { type: "key", key: "stored" })), "stored");
 	assert.equal(await activeApiKey(host({ type: "credential" }, { type: "oauth", access: "minted" })), "minted");
 	assert.equal(await activeApiKey(host(undefined)), undefined);
+});
+
+const catalogHost = {
+	integration: { connection: {
+		active: async () => ({ type: "stored" }),
+		resolve: async () => ({ type: "oauth", access: "KEY" }),
+	} },
+};
+
+test("catalog discovery sends Vibe's platform headers and skips unsupported entries independently", async () => {
+	const path = "/v1/model-catalog?surface=vibe-code";
+	const { base, seen } = await platform({ [path]: json({ models: [
+		null, { id: "missing-label" }, { id: "paid", label: "Paid", requires: { plan: "enterprise" } },
+		{ id: "other", label: "Other", provider: "external" },
+		{ id: "embed", label: "Embed", capabilities: { completion_chat: false } },
+		{
+			id: "mistral-5-0-flash", label: "Flash", max_context_length: 1_048_576,
+			capabilities: { function_calling: true, vision: true },
+			parameters: { reasoning: ["low", "high", "max", null, ""] },
+		},
+	] }) });
+	assert.deepEqual(await readCatalog(catalogHost), [{
+		id: "mistral-5-0-flash", name: "Flash", context: 1_048_576, tools: true, vision: true, reasoning: ["low", "high", "max"],
+	}]);
+	assert.deepEqual(seen, [{ path, rawHeaders: platformHeaders(base) }]);
+});
+
+test("catalog discovery tolerates missing credentials, network errors and unusable responses", async () => {
+	const { seen } = await platform({});
+	const disconnected = { integration: { connection: { ...catalogHost.integration.connection, active: async () => undefined } } };
+	assert.deepEqual(await readCatalog(disconnected), []);
+	assert.equal(seen.length, 0);
+	assert.deepEqual(await readCatalog(catalogHost), []);
+	assert.deepEqual(await readCatalog(catalogHost, async () => { throw new Error("offline"); }), []);
+	assert.deepEqual(await readCatalog(catalogHost, async () => ({ status: 200, json: { models: {} }, location: undefined })), []);
 });
