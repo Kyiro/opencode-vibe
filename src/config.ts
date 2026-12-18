@@ -24,7 +24,7 @@ export const API_KEY_ENV_VAR = "MISTRAL_API_KEY";
  * The Vibe release this plugin mirrors. It rides the `User-Agent`, and it is
  * what `MISTRAL_VIBE_VERSION` overrides when a newer Vibe ships.
  */
-export const VIBE_VERSION = "3.1.5";
+export const VIBE_VERSION = "3.2.4";
 
 /** `DEFAULT_MISTRAL_SERVER_URL`: the host serving `/v1/chat/completions`. */
 const DEFAULT_API_BASE = "https://api.mistral.ai";

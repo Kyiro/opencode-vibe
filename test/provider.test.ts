@@ -233,3 +233,27 @@ test("Vibe's .env key is imported when needed and refreshed when rotated", async
 	assert.deepEqual(connected, ["from-vibe", "rotated"]);
 	rmSync(home, { recursive: true, force: true });
 });
+
+test("Vibe adds new models and updates shared models before local overrides", () => {
+	const source = sourceRecord();
+	const shared = "mistral-large-latest";
+	const original = source.models.get(shared)!;
+	original.limit = { context: 128_000, output: 64_000 };
+	original.capabilities = { input: ["text", "image", "pdf"], tools: true };
+	const editor = fakeEditor(source, {
+		provider: { id: PROVIDER_ID },
+		models: new Map([[shared, { name: "My Large" }]]),
+	});
+	applyVibeProvider(editor, [
+		{ id: shared, name: "Large", context: 1_048_576, vision: false, tools: false },
+		{ id: "flash", name: "Flash", context: 1_048_576, reasoning: ["low", "high", "max"] },
+	]);
+	const models = editor.get(PROVIDER_ID)!.models;
+	assert.equal(models.size, 3);
+	assert.equal(models.get(shared)?.name, "My Large");
+	assert.deepEqual(models.get(shared)?.limit, { context: 1_048_576, output: 64_000 });
+	assert.deepEqual(models.get(shared)?.capabilities, { input: ["text", "pdf"], tools: false });
+	assert.equal(models.get("flash")?.providerID, PROVIDER_ID);
+	assert.deepEqual(models.get("flash")?.variants, ["low", "high", "max"].map((id) => ({ id, settings: { reasoningEffort: id } })));
+	assert.deepEqual(original.limit, { context: 128_000, output: 64_000 });
+});

@@ -21,7 +21,7 @@ import {
 import { detectLaunchIdentity, primaryAttribution } from "../src/runtime.ts";
 import { shapedHeaders } from "../src/session.ts";
 
-const VERSION = "3.1.5";
+const VERSION = "3.2.4";
 const SESSION = "0193f0c4-1a2b-7c3d-8e4f-5a6b7c8d9e0f";
 const launch = { entrypoint: "programmatic" as const, clientName: "vibe_programmatic" };
 const userTurnId = "msg-user-turn";
@@ -57,6 +57,8 @@ test("child requests keep their cache affinity and drop internal identity header
 		"x-parent-session-id": "parent",
 		"x-opencode-vibe-message-id": userTurnId,
 	}), "child");
+	assert.equal(headers.get("user-agent"), "mistral-client-python/Mistral-Vibe/3.2.4");
+	assert.equal(headers.get("accept-encoding"), "gzip, deflate, br");
 	assert.equal(headers.get("x-affinity"), "root");
 	assert.equal(headers.has("x-parent-session-id"), false);
 	assert.equal(headers.has("x-opencode-vibe-message-id"), false);

@@ -11,7 +11,7 @@ import { createCodeChallenge, createCodeVerifier } from "../src/pkce.ts";
 import { type ConsoleSignInOptions, beginConsoleSignIn, consoleSignIn } from "../src/sign-in.ts";
 import { type MockConsole, type PollAnswer, instantSleep, mockConsole } from "./mock-console.ts";
 
-const USER_AGENT = "mistral-client-python/Mistral-Vibe/3.1.5";
+const USER_AGENT = "mistral-client-python/Mistral-Vibe/3.2.4";
 
 const openServer: MockConsole[] = [];
 after(async () => {

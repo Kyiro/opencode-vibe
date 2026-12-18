@@ -27,7 +27,7 @@ opencode plugin add github:Kyiro/opencode-vibe
 
 Run `/connect`, choose "Mistral Vibe" and pick an authentication method. An existing Vibe setup needs nothing: `MISTRAL_API_KEY` and `~/.vibe/.env` are read as-is.
 
-Models come from OpenCode's Mistral catalog, so pick one with `/models`. To add a model OpenCode does not list, declare it under `providers.mistral-vibe.models` in `opencode.json`.
+At startup the plugin reads your Vibe Code model catalog and combines it with OpenCode's Mistral models. Pick a model with `/models`. Restart OpenCode after signing in or changing accounts to refresh the list. If the catalog is unavailable, OpenCode's models remain available. To add a model OpenCode does not list, declare it under `providers.mistral-vibe.models` in `opencode.json`.
 
 ## Plan usage
 

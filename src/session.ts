@@ -170,6 +170,7 @@ export function shapedHeaders(input: Headers, sessionId: string): Headers {
 	}
 	const affinity = input.get("x-session-affinity") ?? sessionId;
 	for (const [name, value] of Object.entries(vibeHeaders({ sessionId: affinity }, userAgent()))) headers.set(name, value);
+	headers.set("accept-encoding", "gzip, deflate, br");
 	headers.set("accept", "text/event-stream");
 	headers.set("content-type", "application/json");
 	return headers;
